@@ -7,12 +7,6 @@
 <script src="fodder.js"></script>
 <script>
   const log = (...a) => document.getElementById("out").textContent += a.join(" ") + "\n";
-  log("baseCost(17, 160):", SF.baseCost(17, 160));
-  log("baseCost(0, 160):", SF.baseCost(0, 160));
-  log("boomDropStar(22):", SF.boomDropStar(22));   // 17
-  log("boomDropStar(20):", SF.boomDropStar(20));   // 15
-  log("boomDropStar(15):", SF.boomDropStar(15));   // 12
-  log("boomDropStar(26):", SF.boomDropStar(26));   // 20
 
   // Fodder comparison — expectations cross-checked against the closed-form
   // optimizer math run standalone (level 160 target, level 150 fodder, 22★).
@@ -170,24 +164,50 @@
   floorCases.forEach(([name, cur, tgt, p, want]) => {
     check("floor: " + name + " → " + want + "★", SF.reachableFloor(cur, tgt, fOpts(p)) === want);
   });
-  // The floor must be exactly the lowest star the sim visits: never above it
-  // (rows would be greyed that the run really uses) and never below it (rows
-  // would be shown live that it can't reach).
-  floorCases.forEach(([name, cur, tgt, p]) => {
-    const t = SF.buildStarTables(tgt, 160, fOpts(p));
-    let lo = cur;
-    for (let i = 0; i < 20000; i++) {
-      let star = cur;
-      while (star < tgt) {
-        if (t.guaranteed[star]) { star++; continue; }
-        const r = Math.random();
-        if (r < t.succ[star]) star++;
-        else if (r < t.succMaint[star]) { /* maintain */ }
-        else star = t.boomTo[star];
-        if (star < lo) lo = star;
+  // A zero roll after the script runs out guarantees a successful recovery.
+  function replay(from, target, tables, rolls) {
+    const random = Math.random;
+    let draws = 0;
+    try {
+      Math.random = () => {
+        if (draws >= rolls.length + target) throw new Error("Recovery stalled at " + from);
+        return rolls[draws++] ?? 0;
+      };
+      return SF.simulateOnceFast(from, target, tables);
+    } finally {
+      Math.random = random;
+    }
+  }
+
+  // Probe each star at the destruction boundary. A drop extends the range
+  // we need to check because the climb back can reach an even lower star.
+  floorCases.forEach(([name, cur, tgt, plan]) => {
+    const opts = fOpts(plan);
+    const tables = SF.buildStarTables(tgt, 160, opts);
+    let floor = cur;
+    let valid = true;
+    for (let star = tgt - 1; star >= floor; star--) {
+      const roll = Math.min(tables.succMaint[star], 1 - Number.EPSILON / 2);
+      const trial = replay(star, star + 1, tables, [roll]);
+      const canBoom = !tables.guaranteed[star] && SF.applyRateModifiers(star, opts)[2] > 0;
+      if (trial.booms !== Number(canBoom)) valid = false;
+      if (trial.booms) {
+        // One destruction, then (star + 1 - drop) successes.
+        const drop = star + 2 - trial.attempts;
+        if (drop !== SF.boomDropStar(star)) valid = false;
+        floor = Math.min(floor, drop);
       }
     }
-    check("floor: " + name + " matches sim (" + lo + "★)", lo === SF.reachableFloor(cur, tgt, fOpts(p)));
+    check("floor: " + name + " matches sim", valid && floor === SF.reachableFloor(cur, tgt, opts));
   });
+
+  check("floor: destruction destinations", [[15, 12], [20, 15], [22, 17], [23, 19], [26, 20]]
+    .every(([star, drop]) => SF.boomDropStar(star) === drop));
+  check("floor: guaranteed 15 cannot boom", SF.reachableFloor(15, 16, { event: "fivetenfifteen" }) === 15);
+  check("floor: Mode 4 caps at Mode 3 on 17", SF.reachableFloor(17, 18, { enhanceMode: 4 }) === 12);
+
+  // Drop 23 to 19, maintain once, climb to 22, then drop to 17 and finish.
+  const recovery = replay(23, 24, SF.buildStarTables(24, 160, fOpts(pNoBoom)), [0.9, 0.9, 0, 0, 0, 0.9]);
+  check("floor: two destructions on the same climb", recovery.booms === 2 && recovery.attempts === 13);
 </script>
 </body></html>
