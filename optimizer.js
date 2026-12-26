@@ -219,8 +219,8 @@
     };
   }
 
-  // Monte-Carlo P(total cost ≤ budget AND booms ≤ spares) for one plan, reusing
-  // the same fast trial kernel the main simulation uses.
+  // Only the optimizer can discard a failed trial. The simulator needs its
+  // final cost and boom count for the histograms.
   function successProb(input, budgetMesos, spares, trials) {
     const opts = {
       safeguard: !!input.safeguard,
@@ -229,11 +229,30 @@
       enhanceMode: input.enhanceMode || 0,
       starPlan: input.starPlan || null,
     };
-    const tables = SF.buildStarTables(input.targetStar, input.itemLevel, opts);
+    const { cost, succ, succMaint, boomTo, guaranteed } =
+      SF.buildStarTables(input.targetStar, input.itemLevel, opts);
+    const limit = cost.some((price) => price < 0) ? Infinity : budgetMesos;
     let ok = 0;
     for (let i = 0; i < trials; i++) {
-      const t = SF.simulateOnceFast(input.currentStar, input.targetStar, tables);
-      if (t.totalCost <= budgetMesos && t.booms <= spares) ok++;
+      let star = input.currentStar;
+      let spent = 0;
+      let booms = 0;
+      while (star < input.targetStar) {
+        spent += cost[star];
+        if (spent > limit) break;
+        if (guaranteed[star]) {
+          star++;
+          continue;
+        }
+        const roll = Math.random();
+        if (roll < succ[star]) star++;
+        else if (roll >= succMaint[star]) {
+          booms++;
+          if (booms > spares) break;
+          star = boomTo[star];
+        }
+      }
+      if (spent <= budgetMesos && booms <= spares) ok++;
     }
     return ok / trials;
   }

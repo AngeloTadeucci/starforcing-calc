@@ -92,6 +92,40 @@
   check("mvp: Safeguard premium is not discounted",
     near(SF.costMultiplier(16, { mvp: "silver", event: "none", enhanceMode: 0, safeguard: true }), 0.97 + 2, 1e-12));
 
+  // Start both versions at the same draw. Rejected trials may skip the rest.
+  function checkBudget(name, input, rolls, budget, spares, success, draws) {
+    const tables = SF.buildStarTables(input.targetStar, input.itemLevel, input);
+    const random = Math.random;
+    let i = 0;
+    try {
+      Math.random = () => rolls[i++] ?? 0;
+      const full = SF.simulateOnceFast(input.currentStar, input.targetStar, tables);
+      const expected = full.totalCost <= budget && full.booms <= spares;
+      i = 0;
+      const probability = SF.optimizer.successProb(input, budget, spares, 1);
+      check("optimizer: " + name, expected === success && probability === Number(expected) && i === draws);
+    } finally {
+      Math.random = random;
+    }
+  }
+  const tap = { currentStar: 15, targetStar: 16, itemLevel: 200 };
+  const guarantee = { ...tap, event: "fivetenfifteen" };
+  const table = SF.buildStarTables(16, 200, tap);
+  const price = table.cost[15];
+  checkBudget("exact budget", tap, [0], price, 0, true, 1);
+  checkBudget("too expensive to roll", tap, [0], price - 1, 0, false, 0);
+  checkBudget("maintain leaves no money", tap, [table.succ[15]], price, 0, false, 1);
+  checkBudget("guarantee still costs mesos", guarantee, [], price - 1, 0, false, 0);
+  checkBudget("guarantee at budget", guarantee, [], price, 0, true, 0);
+  checkBudget("last spare used", tap, [table.succMaint[15]], Infinity, 1, true, 5);
+  checkBudget("second destruction ends the recovery", tap,
+    [table.succMaint[15], 0, 0, 0, table.succMaint[15]], Infinity, 1, false, 5);
+  checkBudget("no spare for recovery", tap, [table.succMaint[15]], Infinity, 0, false, 1);
+  checkBudget("negative spares do not qualify", tap, [0], price, -1, false, 1);
+  checkBudget("missing budget does not qualify", tap, [0], undefined, 0, false, 1);
+  checkBudget("negative costs can recover the budget", { ...tap, currentStar: 0, itemLevel: -1 },
+    [], 0, 0, true, 16);
+
   // Issue #4: boom-count buckets must stay integer-exact for low counts even
   // when the span exceeds the bucket cap. The old continuous fallback merged
   // 0 and 1 booms into one bar labelled "0" once max booms passed 30.
